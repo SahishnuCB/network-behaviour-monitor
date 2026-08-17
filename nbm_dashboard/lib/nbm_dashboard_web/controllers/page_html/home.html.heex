@@ -7,6 +7,7 @@
   top_talkers = @analysis_result["top_talkers"] || []
   protocol_distribution = @analysis_result["protocol_distribution"] || %{}
   baseline_profile = @analysis_result["baseline_profile"] || %{}
+  ip_intelligence = @analysis_result["ip_intelligence"] || []
 
   known_src_ips = baseline_profile["known_src_ips"] || []
   known_dst_ips = baseline_profile["known_dst_ips"] || []
@@ -291,38 +292,48 @@
   .graph-layout {
     display: grid;
     grid-template-columns: minmax(0, 1fr) 290px;
-    min-height: 610px;
+    min-height: 720px;
   }
 
   .graph-area {
     position: relative;
     min-width: 0;
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+
     border-right: 1px solid var(--border);
+
     background:
       linear-gradient(rgba(45, 65, 90, 0.11) 1px, transparent 1px),
       linear-gradient(90deg, rgba(45, 65, 90, 0.11) 1px, transparent 1px),
       radial-gradient(circle at center, rgba(56, 189, 248, 0.06), transparent 55%),
       #060b12;
+
     background-size: 28px 28px, 28px 28px, auto, auto;
   }
 
   #network-graph {
-    position: relative;
-    z-index: 1;
+    position: absolute;
+    inset: 0;
     width: 100%;
-    height: 610px;
+    height: 100% !important;
+    min-height: 100%;
+    z-index: 1;
   }
 
   #packet-canvas {
     position: absolute;
     inset: 0;
-    z-index: 2;
     width: 100%;
     height: 100%;
     pointer-events: none;
+    z-index: 2;
   }
 
   .graph-inspector {
+    height: 100%;
+    overflow-y: auto;
     padding: 20px;
     background: #0a111c;
   }
@@ -953,6 +964,31 @@
                   <%= Enum.sum(Enum.map(test_flows, &(&1["total_size"] || 0))) %> bytes
                 </strong>
               </div>
+
+              <div class="inspector-row">
+                <span>IP type</span>
+                <strong id="inspector-ip-type">Unknown</strong>
+              </div>
+
+              <div class="inspector-row">
+                <span>ASN</span>
+                <strong id="inspector-asn">Not available</strong>
+              </div>
+
+              <div class="inspector-row">
+                <span>Organization</span>
+                <strong id="inspector-organization">Not available</strong>
+              </div>
+
+              <div class="inspector-row">
+                <span>Country</span>
+                <strong id="inspector-country">Not available</strong>
+              </div>
+
+              <div class="inspector-row">
+                <span>Network</span>
+                <strong id="inspector-network">Not available</strong>
+              </div>
             </div>
 
             <span id="inspector-status" class="inspector-status">
@@ -1300,6 +1336,9 @@
     const localIp =
       <%= Jason.encode!(local_ip) |> Phoenix.HTML.raw() %>;
 
+    const ipIntelligence =
+      <%= Jason.encode!(ip_intelligence) |> Phoenix.HTML.raw() %>;
+
     const alertDestinations = new Set(
       alerts.map((alert) => alert.flow.dst_ip)
     );
@@ -1325,6 +1364,62 @@
       }
     }
 
+  const getHostLabel = (ip) => {
+    const info = ipIntelligence[ip];
+    const organization = (info?.organization || "").toLowerCase();
+    const networkName = (info?.network_name || "").toLowerCase();
+
+    if (ip === localIp) {
+      return "This Device";
+    }
+
+    if (ip === "224.0.0.251") {
+      return "mDNS Multicast";
+    }
+
+    if (ip === "239.255.255.250") {
+      return "SSDP Multicast";
+    }
+
+    if (ip === "224.0.0.252") {
+      return "LLMNR Multicast";
+    }
+
+    if (organization.includes("google")) {
+      return "Google";
+    }
+
+    if (organization.includes("microsoft")) {
+      return "Microsoft";
+    }
+
+    if (organization.includes("amazon")) {
+      return "Amazon AWS";
+    }
+
+    if (organization.includes("cloudflare")) {
+      return "Cloudflare";
+    }
+
+    if (organization.includes("github")) {
+      return "GitHub";
+    }
+
+    if (organization.includes("fastly")) {
+      return "Fastly";
+    }
+
+    if (organization.includes("reliance")) {
+      return "Reliance Jio";
+    }
+
+    if (info?.type === "Private") {
+      return "Local Network";
+    }
+
+    return info?.network_name || "Unknown Host";
+  };
+
     const nodeIds = new Set();
     const elements = [];
 
@@ -1339,14 +1434,21 @@
       elements.push({
         data: {
           id,
-          label: isLocal ? "This Device" : id,
+          label: getHostLabel(id),
           fullLabel: id,
+          displayLabel: `${getHostLabel(id)}\n${id}`,
           nodeType: isLocal
             ? "local"
             : hasAlert
               ? "alert"
               : "normal",
-          riskLevel: destinationRisk.get(id) || "Normal"
+          riskLevel: destinationRisk.get(id) || "Normal",
+
+          isType: ipIntelligence[id]?.type || "Unknown",
+          asn: ipIntelligence[id]?.asn || "Not available",
+          organization: ipIntelligence[id]?.organization || "Not available",
+          country: ipIntelligence[id]?.country || "Not available",
+          networkName: ipIntelligence[id]?.network_name || "Not available"
         }
       });
 
@@ -1402,6 +1504,13 @@
 
       selectionType: "single",
 
+      // Disable Cytoscape's native node grabbing. A small custom drag
+      // handler below gives us reliable click-versus-drag behaviour.
+      autoungrabify: true,
+
+      desktopTapThreshold: 8,
+      touchTapThreshold: 12,
+
       style: [
         {
           selector: "node",
@@ -1412,14 +1521,16 @@
             "border-width": 3,
             "border-color": "#075985",
 
-            "label": "data(fullLabel)",
+            "label": "data(displayLabel)",
             "color": "#dbeafe",
             "font-size": 10,
             "font-weight": 650,
 
             "text-valign": "bottom",
             "text-halign": "center",
-            "text-margin-y": 14,
+            "text-margin-y": 18,
+            "text-wrap": "wrap",
+            "text-max-width": 120,
 
             "text-background-color": "#060b12",
             "text-background-opacity": 0.82,
@@ -1444,7 +1555,7 @@
             "border-width": 5,
             "border-color": "#a7f3d0",
 
-            "label": "data(fullLabel)",
+            "label": "data(displayLabel)",
             "font-size": 13,
             "font-weight": 800,
             "color": "#d1fae5"
@@ -1595,8 +1706,50 @@
 
         levelWidth: () => 1
       }
+      
     });
 
+    const graphResizeObserver = new ResizeObserver(() => {
+      graph.resize();
+      resizePacketCanvas();
+    });
+
+    graphResizeObserver.observe(graphContainer);
+
+    graph.on("drag", "node", (event) => {
+      const node = event.target;
+      const position = node.renderedPosition();
+
+      const nodeWidth = node.renderedWidth();
+      const nodeHeight = node.renderedHeight();
+
+      const horizontalPadding = nodeWidth / 2 + 18;
+      const verticalPadding = nodeHeight / 2 + 28;
+
+      const maxX = graphContainer.clientWidth - horizontalPadding;
+      const maxY = graphContainer.clientHeight - verticalPadding;
+
+      const clampedX = Math.max(
+        horizontalPadding,
+        Math.min(position.x, maxX)
+      );
+
+      const clampedY = Math.max(
+        verticalPadding,
+        Math.min(position.y, maxY)
+      );
+
+      if (clampedX !== position.x || clampedY !== position.y) {
+        node.renderedPosition({
+          x: clampedX,
+          y: clampedY
+        });
+      }
+    });
+
+
+
+    
     const packetCanvas = document.getElementById("packet-canvas");
     const packetContext = packetCanvas?.getContext("2d");
     const graphArea = graphContainer.closest(".graph-area");
@@ -1742,14 +1895,23 @@
         const colour = packetColours[riskLevel] || packetColours.Normal;
         const radius = riskLevel === "High" ? 3.2 : riskLevel === "Medium" ? 2.8 : 2.4;
 
+        const endpointGap = 0.08;
+        const usableProgress = 1 - endpointGap * 2;
+
+        const forwardProgress =
+          endpointGap + existing.forward * usableProgress;
+
+        const reverseProgress =
+          endpointGap + (1 - existing.reverse) * usableProgress;
+
         drawPacket(
-          pointOnEdge(edge, existing.forward),
+          pointOnEdge(edge, forwardProgress),
           colour,
           radius
         );
 
         drawPacket(
-          pointOnEdge(edge, 1 - existing.reverse),
+          pointOnEdge(edge, reverseProgress),
           colour,
           Math.max(2, radius - 0.35)
         );
@@ -1852,6 +2014,12 @@
       inspectorPackets.textContent = packetCount;
       inspectorSize.textContent = `${totalSize} bytes`;
 
+      inspectorIpType.textContent = node.data("ipType");
+      inspectorAsn.textContent = node.data("asn");
+      inspectorOrganization.textContent = node.data("organization");
+      inspectorCountry.textContent = node.data("country");
+      inspectorNetwork.textContent = node.data("networkName");
+
       inspectorStatus.textContent =
         nodeType === "local"
           ? "Monitoring source"
@@ -1898,7 +2066,68 @@
       }
     };
 
+    // Custom node dragging:
+    // - click and release: select only
+    // - hold and move: drag
+    // - release: drop immediately
+    let manualDragNode = null;
+    let dragStartRenderedPosition = null;
+    let manualDragMoved = false;
+
+    const MANUAL_DRAG_THRESHOLD = 6;
+
+    graph.on("tapstart", "node", (event) => {
+      manualDragNode = event.target;
+      dragStartRenderedPosition = {
+        x: event.renderedPosition.x,
+        y: event.renderedPosition.y
+      };
+      manualDragMoved = false;
+    });
+
+    graph.on("tapdrag", (event) => {
+      if (!manualDragNode || !dragStartRenderedPosition) {
+        return;
+      }
+
+      const currentRenderedPosition = event.renderedPosition;
+      const deltaX =
+        currentRenderedPosition.x - dragStartRenderedPosition.x;
+      const deltaY =
+        currentRenderedPosition.y - dragStartRenderedPosition.y;
+
+      if (
+        !manualDragMoved &&
+        Math.hypot(deltaX, deltaY) < MANUAL_DRAG_THRESHOLD
+      ) {
+        return;
+      }
+
+      manualDragMoved = true;
+
+      manualDragNode.position({
+        x: event.position.x,
+        y: event.position.y
+      });
+
+      event.originalEvent?.preventDefault?.();
+    });
+
+    graph.on("tapend", () => {
+      manualDragNode = null;
+      dragStartRenderedPosition = null;
+
+      // Keep this true long enough for the post-drag tap event to be ignored.
+      setTimeout(() => {
+        manualDragMoved = false;
+      }, 0);
+    });
+
     graph.on("tap", "node", (event) => {
+      if (manualDragMoved) {
+        return;
+      }
+
       const node = event.target;
 
       highlightElement(node);
@@ -1930,36 +2159,30 @@
     graph.on("mouseover", "node", (event) => {
       const node = event.target;
 
-      const originalWidth = node.width();
-      const originalHeight = node.height();
-
-      node.scratch("originalWidth", originalWidth);
-      node.scratch("originalHeight", originalHeight);
-
       node.style({
-        "label": "data(fullLabel)",
-        "width": originalWidth + 8,
-        "height": originalHeight + 8,
         "border-color": "#ffffff",
-        "border-width": 4
+        "border-width": 5
       });
 
       graph.elements().addClass("faded");
-      node.closedNeighborhood().removeClass("faded").addClass("highlighted");
+
+      node
+        .closedNeighborhood()
+        .removeClass("faded")
+        .addClass("highlighted");
     });
 
     graph.on("mouseout", "node", (event) => {
       const node = event.target;
 
       node.style({
-        "width": node.scratch("originalWidth"),
-        "height": node.scratch("originalHeight"),
         "border-color":
           node.data("nodeType") === "local"
             ? "#a7f3d0"
             : node.data("nodeType") === "alert"
               ? "#fecaca"
               : "#075985",
+
         "border-width":
           node.data("nodeType") === "local"
             ? 5
@@ -2046,46 +2269,62 @@
       }).run();
     };
 
-    document.querySelectorAll(".graph-filter-button").forEach((button) => {
-      button.addEventListener("click", () => {
-        document
-          .querySelectorAll(".graph-filter-button")
-          .forEach((item) => item.classList.remove("active"));
-
-        button.classList.add("active");
-        const filter = button.dataset.filter;
-
-        graph.batch(() => {
-          graph.elements().show();
-
-          if (filter === "alerts") {
-            graph.edges('[riskLevel = "Normal"]').hide();
-            graph.nodes().forEach((node) => {
-              if (
-                node.id() !== localIp &&
-                node.connectedEdges(":visible").empty()
-              ) {
-                node.hide();
-              }
-            });
-          }
-
-          if (filter === "normal") {
-            graph.edges().not('[riskLevel = "Normal"]').hide();
-            graph.nodes().forEach((node) => {
-              if (
-                node.id() !== localIp &&
-                node.connectedEdges(":visible").empty()
-              ) {
-                node.hide();
-              }
-            });
-          }
+    const setActiveFilterButton = (filter) => {
+      document
+        .querySelectorAll(".graph-filter-button")
+        .forEach((button) => {
+          button.classList.toggle(
+            "active",
+            button.dataset.filter === filter
+          );
         });
+    };
 
-        graph.fit(graph.elements(":visible"), 70);
+    const applyGraphFilter = (filter) => {
+      graph.stop();
+      graph.elements().removeClass("faded highlighted");
+      graph.elements().unselect();
+
+      graph.batch(() => {
+        graph.elements().show();
+
+        if (filter === "alerts") {
+          graph.edges('[riskLevel = "Normal"]').hide();
+        } else if (filter === "normal") {
+          graph.edges().not('[riskLevel = "Normal"]').hide();
+        }
+
+        if (filter !== "all") {
+          graph.nodes().forEach((node) => {
+            const isLocalDevice = node.id() === localIp;
+            const hasVisibleConnection =
+              !node.connectedEdges(":visible").empty();
+
+            if (!isLocalDevice && !hasVisibleConnection) {
+              node.hide();
+            }
+          });
+        }
       });
-    });
+
+      setActiveFilterButton(filter);
+
+      requestAnimationFrame(() => {
+        const visibleElements = graph.elements(":visible");
+
+        if (!visibleElements.empty()) {
+          graph.fit(visibleElements, 70);
+        }
+      });
+    };
+
+    document
+      .querySelectorAll(".graph-filter-button")
+      .forEach((button) => {
+        button.addEventListener("click", () => {
+          applyGraphFilter(button.dataset.filter || "all");
+        });
+      });
 
     document
       .getElementById("orbit-layout-button")
@@ -2098,7 +2337,7 @@
     document
       .getElementById("fit-graph-button")
       ?.addEventListener("click", () => {
-        graph.fit(graph.elements(), 55);
+        graph.fit(graph.elements(":visible"), 55);
       });
 
     document
@@ -2106,17 +2345,7 @@
       ?.addEventListener("click", () => {
         graph.stop();
 
-        graph.elements().show();
-        graph.elements().removeClass("faded highlighted");
-        graph.elements().unselect();
-
-        document
-          .querySelectorAll(".graph-filter-button")
-          .forEach((button) => button.classList.remove("active"));
-
-        document
-          .querySelector('.graph-filter-button[data-filter="all"]')
-          ?.classList.add("active");
+        applyGraphFilter("all");
 
         graph.nodes().forEach((node) => {
           const initialPosition = node.scratch("initialPosition");
@@ -2130,6 +2359,8 @@
       });
 
     graph.ready(() => {
+      graph.resize();
+
       resizePacketCanvas();
       graph.fit(graph.elements(), 70);
 
@@ -2192,7 +2423,7 @@
         loadingText.textContent =
           loadingMessages[loadingIndex];
       }
-    }, 50);
+    }, 4000);
 
     try {
       const response = await fetch(runAnalysisForm.action, {

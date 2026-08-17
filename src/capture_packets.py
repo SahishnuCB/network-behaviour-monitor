@@ -37,11 +37,11 @@ def main():
 
     sniff(prn=process_packet, timeout=20, store=False)
 
-    with open("data/baseline_packets.json", "w") as file:
+    with open("data/captured_packets.json", "w") as file:
         json.dump(capture_packets, file, indent=4)
     
-    print(f"Captured {len(capture_packets)} packets and saved to data/baseline_packets.json")
+    print(f"Captured {len(capture_packets)} packets and saved to data/captured_packets.json")
 
 
-if __name__ == "__main__":\
+if __name__ == "__main__":
     main()

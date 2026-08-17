@@ -1,14 +1,90 @@
 import json
+import os
 from datetime import datetime
 import socket
 import ipaddress
+from ipaddress import ip_address
+from ipwhois import IPWhois
 
 BASELINE_FILE = "data/baseline_packets.json"
 TEST_FILE = "data/captured_packets.json"
 OUTPUT_FILE = "data/analysis_result.json"
+IP_CACHE_FILE = "data/ip_cache.json"
 
 LARGE_TRANSFER_THRESHOLD = 1_000_000
 HIGH_PACKET_COUNT_THRESHOLD = 1000
+
+
+def get_ip_intelligence(ip_string):
+    try:
+        parsed_ip = ip_address(ip_string)
+
+        if parsed_ip.is_private:
+            return {
+                "ip": ip_string,
+                "type": "Private",
+                "asn": None,
+                "organization": "Private network",
+                "country": None,
+                "network_name": None,
+            }
+
+        if parsed_ip.is_loopback:
+            return {
+                "ip": ip_string,
+                "type": "Loopback",
+                "asn": None,
+                "organization": "Local device",
+                "country": None,
+                "network_name": None,
+            }
+
+        if parsed_ip.is_multicast:
+            return {
+                "ip": ip_string,
+                "type": "Multicast",
+                "asn": None,
+                "organization": None,
+                "country": None,
+                "network_name": None,
+            }
+
+        lookup = IPWhois(ip_string).lookup_rdap(depth=1)
+
+        network = lookup.get("network") or {}
+
+        return {
+            "ip": ip_string,
+            "type": "Public",
+            "asn": lookup.get("asn"),
+            "organization": lookup.get("asn_description"),
+            "country": lookup.get("asn_country_code"),
+            "network_name": network.get("name"),
+        }
+
+    except Exception as error:
+        return {
+            "ip": ip_string,
+            "type": "Unknown",
+            "asn": None,
+            "organization": None,
+            "country": None,
+            "network_name": None,
+            "error": str(error),
+        }
+
+
+def load_ip_cache():
+    if not os.path.exists(IP_CACHE_FILE):
+        return {}
+
+    with open(IP_CACHE_FILE, "r") as file:
+        return json.load(file)
+
+
+def save_ip_cache(cache):
+    with open(IP_CACHE_FILE, "w") as file:
+        json.dump(cache, file, indent=4)
 
 
 def get_local_ip():
@@ -332,6 +408,34 @@ def get_protocol_distribution(flows):
 
 
 def save_analysis_result(file_path, baseline_flows, baseline, test_flows, alerts, top_talkers, protocol_distribution):
+
+    all_ips = set()
+
+    for flow in test_flows:
+        all_ips.add(flow["src_ip"])
+        all_ips.add(flow["dst_ip"])
+
+    cache = load_ip_cache()
+    ip_intelligence = {}
+
+    for ip in all_ips:
+
+        if ip in cache:
+            print(f"Cache hit: {ip}")
+            ip_intelligence[ip] = cache[ip]
+            continue
+
+        print(f"Looking up {ip}...")
+
+        info = get_ip_intelligence(ip)
+
+        ip_intelligence[ip] = info
+        cache[ip] = info
+
+        print(f"Done: {ip}")
+
+    save_ip_cache(cache)
+
     result = {
         "generated_at": datetime.now().strftime("%d-%m-%Y %H:%M:%S"),
         "baseline_flows": baseline_flows,
@@ -345,7 +449,8 @@ def save_analysis_result(file_path, baseline_flows, baseline, test_flows, alerts
         "test_flows": test_flows,
         "alerts": alerts,
         "top_talkers": top_talkers,
-        "protocol_distribution": protocol_distribution
+        "protocol_distribution": protocol_distribution,
+        "ip_intelligence": ip_intelligence
     }
 
     with open(file_path, "w") as file:
